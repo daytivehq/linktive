@@ -2,14 +2,14 @@ package com.daytive.linktive
 
 import android.content.ClipData
 import android.content.ClipboardManager
-import android.content.Context
 import android.content.Intent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.text.KeyboardOptions
@@ -18,13 +18,11 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
-import androidx.compose.material3.Button
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -51,6 +49,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun BookmarkDetails(
     bookmark: Bookmark,
@@ -67,45 +66,43 @@ internal fun BookmarkDetails(
     var confirmDelete by rememberSaveable(bookmark.id) { mutableStateOf(false) }
 
     LazyColumn(
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = ScreenPadding,
+        verticalArrangement = Arrangement.spacedBy(SectionGap),
     ) {
         item {
-            Panel {
+            Section {
+                Text(bookmark.title.ifBlank { bookmark.domainLabel }, style = MaterialTheme.typography.headlineSmall)
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                     DomainMark(bookmark.domainLabel)
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text(bookmark.domainLabel, color = MaterialTheme.colorScheme.primary, maxLines = 1,
+                        Text(bookmark.domainLabel, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2,
                             overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge)
                         Text(listOfNotNull(space?.name, bookmark.collectionName.ifBlank { "미분류" }).joinToString(" · "),
                             color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                     }
                     if (bookmark.favorite) {
-                        Icon(Icons.Filled.Star, "즐겨찾기", tint = MaterialTheme.colorScheme.primary)
+                        Icon(Icons.Filled.Star, "즐겨찾기", Modifier.size(18.dp), tint = favoriteColor)
                     }
                 }
-                Text(bookmark.title.ifBlank { bookmark.domainLabel }, style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.Bold)
                 Text(bookmark.url, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall, maxLines = 3, overflow = TextOverflow.Ellipsis)
-                Button(
+                PrimaryButton(
                     modifier = Modifier.fillMaxWidth(),
                     onClick = { openBookmarkUri(bookmark.url, uriHandler, onMessage) },
                 ) {
                     Text("원본 링크 열기", Modifier.weight(1f, fill = false))
-                    Icon(Icons.AutoMirrored.Filled.ArrowForward, null)
+                    Spacer(Modifier.size(8.dp))
+                    Icon(Icons.AutoMirrored.Filled.ArrowForward, null, Modifier.size(18.dp))
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        modifier = Modifier.weight(1f),
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SecondaryButton(
                         onClick = {
                             val clipboard = context.getSystemService(ClipboardManager::class.java)
                             clipboard.setPrimaryClip(ClipData.newPlainText("linktive", bookmark.url))
                             onMessage("링크를 복사했습니다.")
                         },
                     ) { Text("주소 복사") }
-                    OutlinedButton(
-                        modifier = Modifier.weight(1f),
+                    SecondaryButton(
                         onClick = {
                             val intent = Intent(Intent.ACTION_SEND).setType("text/plain")
                                 .putExtra(Intent.EXTRA_TEXT, bookmark.url)
@@ -113,6 +110,7 @@ internal fun BookmarkDetails(
                         },
                     ) {
                         Text("공유")
+                        Spacer(Modifier.size(8.dp))
                         Icon(Icons.Filled.Share, null, Modifier.size(16.dp))
                     }
                 }
@@ -120,21 +118,24 @@ internal fun BookmarkDetails(
         }
         if (bookmark.description.isNotBlank() || bookmark.note.isNotBlank() || bookmark.tags.isNotBlank()) {
             item {
-                Panel {
+                Section(divided = true) {
                     if (bookmark.description.isNotBlank()) DetailText("설명", bookmark.description)
+                    if (bookmark.description.isNotBlank() && (bookmark.note.isNotBlank() || bookmark.tags.isNotBlank())) HorizontalDivider()
                     if (bookmark.note.isNotBlank()) DetailText("메모", bookmark.note)
+                    if (bookmark.note.isNotBlank() && bookmark.tags.isNotBlank()) HorizontalDivider()
                     if (bookmark.tags.isNotBlank()) DetailText("태그", bookmark.tags)
                 }
             }
         }
         if (writable) {
             item {
-                Panel {
-                    OutlinedButton(
+                Section(divided = true) {
+                    SecondaryButton(
                         modifier = Modifier.fillMaxWidth(), enabled = !busy && bookmark.updatedAt.isNotBlank(),
                         onClick = onEdit,
                     ) {
                         Icon(Icons.Filled.Edit, null, Modifier.size(18.dp))
+                        Spacer(Modifier.size(8.dp))
                         Text("북마크 편집")
                     }
                     TextButton(
@@ -152,8 +153,10 @@ internal fun BookmarkDetails(
             }
         } else if (space != null) {
             item {
-                Text("읽기 전용 소속", color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodySmall)
+                Section(divided = true) {
+                    Text("읽기 전용 소속", color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall)
+                }
             }
         }
     }
@@ -258,24 +261,23 @@ internal fun BookmarkEditor(
     }
 
     LazyColumn(
-        modifier = Modifier.imePadding(),
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = ScreenPadding,
+        verticalArrangement = Arrangement.spacedBy(SectionGap),
     ) {
         item {
-            Panel {
+            Section {
                 if (bookmark == null) {
-                    OutlinedTextField(
+                    LinkField(
                         value = url, onValueChange = { url = it }, modifier = Modifier.fillMaxWidth(),
                         label = { Text("웹 주소") }, placeholder = { Text("https://example.com") },
                         singleLine = true, enabled = !busy, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                     )
                 }
-                OutlinedTextField(
+                LinkField(
                     value = title, onValueChange = { title = it }, modifier = Modifier.fillMaxWidth(),
                     label = { Text(if (bookmark == null) "제목 (선택)" else "제목") }, enabled = !busy,
                 )
-                OutlinedTextField(
+                LinkField(
                     value = tags, onValueChange = { tags = it }, modifier = Modifier.fillMaxWidth(),
                     label = { Text("태그") }, supportingText = { Text("한 줄에 태그 하나씩 입력하세요.") },
                     enabled = !busy, minLines = 2,
@@ -283,7 +285,7 @@ internal fun BookmarkEditor(
             }
         }
         item {
-            Panel {
+            Section(divided = true) {
                 Text("저장 위치", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 if (bookmark == null) {
                     ChoiceMenu(
@@ -304,6 +306,7 @@ internal fun BookmarkEditor(
                 val choices = remember(collections) { collectionChoices(collections) }
                 ChoiceMenu(label, choices, emptyLabel = "미분류", enabled = !busy && !loadingCollections) { collectionId = it }
                 if (loadingCollections) {
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
                     Text("컬렉션을 불러오는 중", style = MaterialTheme.typography.bodySmall)
                 } else if (collectionError) {
                     Text("서버 연결이 필요합니다. 현재 저장 위치로 계속할 수 있어요.",
@@ -315,8 +318,8 @@ internal fun BookmarkEditor(
         if (space == null) item { Text("이 소속에 저장할 권한이 없습니다.", color = MaterialTheme.colorScheme.error) }
         error?.let { message -> item { Text(message, color = MaterialTheme.colorScheme.error) } }
         if (conflict) item {
-            OutlinedButton(onClick = {
-                val before = bookmark ?: return@OutlinedButton
+            SecondaryButton(onClick = {
+                val before = bookmark ?: return@SecondaryButton
                 busy = true
                 onBusy(true)
                 scope.launch {
@@ -340,12 +343,12 @@ internal fun BookmarkEditor(
             }, enabled = !busy) { Text("작성 중인 변경을 버리고 최신 내용 불러오기") }
         }
         item {
-            Button(
+            PrimaryButton(
                 onClick = ::save, modifier = Modifier.fillMaxWidth(),
                 enabled = !busy && !conflict && space != null && url.isNotBlank(),
             ) {
                 if (busy) {
-                    CircularProgressIndicator(Modifier.size(18.dp), color = MaterialTheme.colorScheme.onPrimary, strokeWidth = 2.dp)
+                    CircularProgressIndicator(Modifier.size(18.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, strokeWidth = 2.dp)
                 } else {
                     Text(if (bookmark == null) "링크 저장" else "변경사항 저장")
                 }

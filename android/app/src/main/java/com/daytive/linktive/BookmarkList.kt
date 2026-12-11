@@ -1,8 +1,14 @@
 package com.daytive.linktive
 
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -12,26 +18,25 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -44,10 +49,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -179,8 +185,6 @@ internal fun BrowsePage(
         val matching = filterBookmarks(source, filters, browseSpace, allCollections, query.takeIf { search.bookmarks == null }.orEmpty())
         if (isSearch && query.isNotBlank()) matching else preferences.order.sort(matching)
     }
-    BrowseControls(filters, onFilters, spaces, allCollections, tagChoices, savedFilters,
-        order = preferences.order.takeUnless { isSearch }, onOrder = onOrder)
     BookmarkList(
         bookmarks = visible,
         spaces = spaces,
@@ -194,6 +198,10 @@ internal fun BrowsePage(
         isSearch = isSearch,
         onOpen = onOpen,
         onDetails = onDetails,
+        controls = {
+            BrowseControls(filters, onFilters, spaces, allCollections, tagChoices, savedFilters,
+                order = preferences.order.takeUnless { isSearch }, onOrder = onOrder)
+        },
     )
 }
 
@@ -214,10 +222,10 @@ internal fun SearchInput(
             onFocusRequested()
         }
     }
-    OutlinedTextField(
+    LinkField(
         value = query,
         onValueChange = onQuery,
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).focusRequester(focus),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = ScreenGutter, vertical = 4.dp).focusRequester(focus),
         label = { Text("검색어") },
         placeholder = { Text("제목, 주소, 태그 검색") },
         leadingIcon = { Icon(Icons.Filled.Search, null) },
@@ -232,11 +240,11 @@ internal fun SearchInput(
         } else null,
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
         keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
-        shape = RoundedCornerShape(16.dp),
         singleLine = true,
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun BrowseControls(
     filters: BrowseFilters,
@@ -265,15 +273,24 @@ internal fun BrowseControls(
         else choices.firstOrNull { it.first == filters.collectionId }?.second
     val selected = listOfNotNull(space?.name, collectionName, filters.tag?.let { "#$it" }, savedFilter?.name,
         "즐겨찾기".takeIf { filters.favorites })
-    Column(Modifier.padding(horizontal = 16.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.weight(1f)) {
-                TextButton(onClick = { open = true }) {
-                    Text(if (selected.isEmpty()) "필터" else "필터 (${selected.size})")
-                }
+    Column(Modifier.padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            val active = selected.isNotEmpty()
+            FilledTonalButton(
+                onClick = { open = true },
+                shape = MaterialTheme.shapes.small,
+                colors = ButtonDefaults.filledTonalButtonColors(
+                    containerColor = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
+                    contentColor = if (active) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                ),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+            ) {
+                FilterIcon()
+                Spacer(Modifier.size(8.dp))
+                Text(if (active) "필터 (${selected.size})" else "필터")
             }
             if (order != null) {
-                ChoiceMenu("정렬 · ${order.label}", BookmarkOrder.entries.map { it.name to it.label }) { value ->
+                ChoiceMenu(order.label, BookmarkOrder.entries.map { it.name to it.label }, compact = true) { value ->
                     BookmarkOrder.entries.firstOrNull { it.name == value }?.let(onOrder)
                 }
             }
@@ -281,7 +298,6 @@ internal fun BrowseControls(
         if (selected.isNotEmpty()) {
             Text(
                 selected.joinToString(" · "),
-                Modifier.padding(start = 12.dp, end = 12.dp, bottom = 6.dp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall,
                 maxLines = 2,
@@ -293,8 +309,10 @@ internal fun BrowseControls(
     AlertDialog(
         onDismissRequest = { open = false },
         title = { Text("북마크 필터") },
+        shape = MaterialTheme.shapes.extraLarge,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("소속", style = MaterialTheme.typography.labelLarge)
                 ChoiceMenu(space?.name ?: "전체 소속", spaces.map { it.id to it.name }, "전체 소속") {
                     if (it != filters.spaceId) onFilters(BrowseFilters(spaceId = it, favorites = filters.favorites))
@@ -333,6 +351,20 @@ internal fun BrowseControls(
 }
 
 @Composable
+private fun FilterIcon() {
+    val color = androidx.compose.material3.LocalContentColor.current
+    Canvas(Modifier.size(16.dp)) {
+        for ((index, position) in listOf(0.62f, 0.38f, 0.62f).withIndex()) {
+            val y = size.height * (0.22f + index * 0.28f)
+            val x = size.width * position
+            drawLine(color, Offset(1.dp.toPx(), y), Offset(size.width - 1.dp.toPx(), y), 1.25.dp.toPx())
+            drawLine(color, Offset(x, y - 2.dp.toPx()), Offset(x, y + 2.dp.toPx()), 1.65.dp.toPx())
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
 internal fun BookmarkList(
     bookmarks: List<Bookmark>,
     spaces: List<Space>,
@@ -346,29 +378,37 @@ internal fun BookmarkList(
     isSearch: Boolean,
     onOpen: (Bookmark) -> Unit,
     onDetails: (Bookmark) -> Unit,
+    controls: @Composable () -> Unit,
 ) {
     val spaceNames = remember(spaces) { spaces.associate { it.id to it.name } }
     LazyColumn(
         modifier = Modifier.fillMaxWidth(),
         state = state,
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = if (isSearch) 20.dp else 88.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        contentPadding = PaddingValues(start = ScreenGutter, end = ScreenGutter, top = 10.dp, bottom = if (isSearch) 20.dp else 88.dp),
     ) {
+        if (isSearch) item(key = "controls") { controls() }
         item(key = "heading") {
             Row(
-                Modifier.fillMaxWidth().padding(top = 4.dp),
+                Modifier.fillMaxWidth().padding(bottom = if (isSearch) 10.dp else 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text(if (isSearch) "검색 결과" else "저장한 링크", style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold)
+                Text(
+                    if (isSearch) "검색 결과" else "저장한 링크",
+                    Modifier.weight(1f),
+                    style = if (isSearch) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineMedium,
+                )
                 if (!requiresServer) {
                     Text(if (offline) "기기 검색 · ${bookmarks.size}개" else "${bookmarks.size}개",
-                        style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-            if (searching) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
         }
+        if (!isSearch) stickyHeader(key = "controls") {
+            Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)) { controls() }
+        }
+        if (searching) item(key = "progress") { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+        if (bookmarks.isNotEmpty()) item(key = "list-divider") { HorizontalDivider() }
         if (!searching && bookmarks.isEmpty()) item(key = "empty") {
             when {
                 requiresServer -> EmptyMessage(Icons.Filled.Info, "저장 필터를 불러올 수 없습니다",
@@ -380,19 +420,20 @@ internal fun BookmarkList(
             }
         }
         items(bookmarks, key = { "bookmark-${it.id}" }) { bookmark ->
-            BookmarkCard(
+            BookmarkRow(
                 bookmark = bookmark,
                 spaceName = spaceNames[bookmark.spaceId].takeIf { showSpace },
                 preferences = preferences,
                 onOpen = { onOpen(bookmark) },
                 onDetails = { onDetails(bookmark) },
             )
+            HorizontalDivider()
         }
     }
 }
 
 @Composable
-private fun BookmarkCard(
+private fun BookmarkRow(
     bookmark: Bookmark,
     spaceName: String?,
     preferences: LibraryPreferences,
@@ -400,46 +441,44 @@ private fun BookmarkCard(
     onDetails: () -> Unit,
 ) {
     val fields = preferences.fields
-    Card(
-        onClick = onOpen, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(19.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+    Row(
+        Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onOpen).padding(vertical = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.Top,
     ) {
-        Row(
-            Modifier.fillMaxWidth().padding(start = 14.dp, top = 14.dp, end = 8.dp, bottom = 14.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            DomainMark(bookmark.domainLabel)
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Text(bookmark.title.ifBlank { bookmark.domainLabel }, Modifier.weight(1f, fill = false),
-                        style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
-                        maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    if (bookmark.favorite) {
-                        Icon(Icons.Filled.Star, "즐겨찾기", Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
-                    }
+        DomainMark(bookmark.domainLabel, Modifier.padding(top = 1.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                Text(bookmark.title.ifBlank { bookmark.domainLabel }, Modifier.weight(1f, fill = false),
+                    style = MaterialTheme.typography.titleMedium, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                if (bookmark.favorite) {
+                    Icon(Icons.Filled.Star, "즐겨찾기", Modifier.size(16.dp), tint = favoriteColor)
                 }
-                val collection = bookmark.collectionName.takeIf { BookmarkField.Collection in fields && it.isNotBlank() }
-                BookmarkMetadata(listOfNotNull(bookmark.domainLabel, spaceName, collection).joinToString(" · "), maxLines = 1)
-                if (BookmarkField.Description in fields && bookmark.description.isNotBlank()) BookmarkMetadata(bookmark.description)
-                if (BookmarkField.Tags in fields && bookmark.tags.isNotBlank()) {
-                    Text(bookmark.tags, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                if (BookmarkField.Note in fields && bookmark.note.isNotBlank()) BookmarkMetadata("메모 · ${bookmark.note}")
             }
-            if (preferences.opening == BookmarkOpening.Website) {
-                IconButton(onClick = onDetails) { Icon(Icons.Filled.Info, "북마크 상세 열기", tint = MaterialTheme.colorScheme.primary) }
-            } else {
-                Icon(Icons.AutoMirrored.Filled.ArrowForward, null, Modifier.padding(end = 6.dp).size(18.dp),
-                    tint = MaterialTheme.colorScheme.primary)
+            val collection = bookmark.collectionName.takeIf { BookmarkField.Collection in fields && it.isNotBlank() }
+            BookmarkMetadata(listOfNotNull(bookmark.domainLabel, spaceName, collection).joinToString(" · "))
+            if (BookmarkField.Tags in fields && bookmark.tags.isNotBlank()) {
+                Text(bookmark.tagNames.joinToString("  ") { "#$it" },
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
+            if (BookmarkField.Description in fields && bookmark.description.isNotBlank()) BookmarkMetadata(bookmark.description)
+            if (BookmarkField.Note in fields && bookmark.note.isNotBlank()) BookmarkMetadata("메모 · ${bookmark.note}")
+        }
+        if (preferences.opening == BookmarkOpening.Website) {
+            IconButton(onClick = onDetails, modifier = Modifier.align(Alignment.CenterVertically)) {
+                Icon(Icons.Filled.Info, "북마크 상세 열기", Modifier.size(20.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        } else {
+            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null,
+                Modifier.align(Alignment.CenterVertically).size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
 
 @Composable
-private fun BookmarkMetadata(value: String, maxLines: Int = 2) {
+private fun BookmarkMetadata(value: String) {
     Text(value, color = MaterialTheme.colorScheme.onSurfaceVariant,
-        style = MaterialTheme.typography.bodySmall, maxLines = maxLines, overflow = TextOverflow.Ellipsis)
+        style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
 }

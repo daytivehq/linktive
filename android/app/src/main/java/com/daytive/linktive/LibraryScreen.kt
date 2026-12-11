@@ -2,12 +2,13 @@ package com.daytive.linktive
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
@@ -15,18 +16,20 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
-import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FloatingActionButton
@@ -39,8 +42,6 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -51,7 +52,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -66,38 +66,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONObject
-
-private val lightColors = lightColorScheme(
-    primary = Color(0xFF1459C6),
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFFDCE8FF),
-    onPrimaryContainer = Color(0xFF123268),
-    secondaryContainer = Color(0xFFE0F0EB),
-    onSecondaryContainer = Color(0xFF16483B),
-    surface = Color(0xFFF5F7FD),
-    surfaceContainerLow = Color.White,
-    surfaceContainer = Color(0xFFEDF1FA),
-    onSurface = Color(0xFF17263D),
-    onSurfaceVariant = Color(0xFF4B5C75),
-    outline = Color(0xFF71819A),
-    outlineVariant = Color(0xFFDCE3F0),
-)
-
-private val darkColors = darkColorScheme(
-    primary = Color(0xFFADC7FF),
-    onPrimary = Color(0xFF072F68),
-    primaryContainer = Color(0xFF1B3762),
-    onPrimaryContainer = Color(0xFFDCE8FF),
-    secondaryContainer = Color(0xFF1C4038),
-    onSecondaryContainer = Color(0xFFBCE9DB),
-    surface = Color(0xFF111926),
-    surfaceContainerLow = Color(0xFF1B2638),
-    surfaceContainer = Color(0xFF202D42),
-    onSurface = Color(0xFFE7EEFF),
-    onSurfaceVariant = Color(0xFFBCCAE1),
-    outline = Color(0xFF8696B1),
-    outlineVariant = Color(0xFF3B4A63),
-)
 
 private enum class Page(val title: String) {
     Library("linktive"),
@@ -225,7 +193,7 @@ fun LinktiveScreen(library: LibraryRepository, syncNow: () -> Unit) {
 
     BackHandler(enabled = page != Page.Library) { returnToParent() }
 
-    MaterialTheme(colorScheme = if (isSystemInDarkTheme()) darkColors else lightColors) {
+    LinktiveTheme {
         Scaffold(
             containerColor = MaterialTheme.colorScheme.surface,
             snackbarHost = { SnackbarHost(snackbar) },
@@ -235,11 +203,12 @@ fun LinktiveScreen(library: LibraryRepository, syncNow: () -> Unit) {
                         onClick = { page = Page.Add },
                         containerColor = MaterialTheme.colorScheme.primary,
                         contentColor = MaterialTheme.colorScheme.onPrimary,
+                        shape = MaterialTheme.shapes.large,
                     ) { Icon(Icons.Filled.Add, "링크 추가") }
                 }
             },
         ) { insets ->
-            Box(Modifier.fillMaxSize().padding(insets), contentAlignment = Alignment.TopCenter) {
+            Box(Modifier.fillMaxSize().padding(insets).consumeWindowInsets(insets), contentAlignment = Alignment.TopCenter) {
                 Column(Modifier.widthIn(max = 760.dp).fillMaxSize().imePadding()) {
                     ScreenHeading(
                         page = page,
@@ -256,11 +225,12 @@ fun LinktiveScreen(library: LibraryRepository, syncNow: () -> Unit) {
                     )
                     when (page) {
                         Page.Library, Page.Search -> if (connection == null && page == Page.Library) {
-                            Column(Modifier.padding(16.dp)) {
-                                Panel {
+                            Column(Modifier.verticalScroll(rememberScrollState()).padding(ScreenGutter)) {
+                                Section(emphasized = true) {
                                     Text("내 서버 연결하기", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                                    Text("서버에 연결해 웹과 휴대폰에서 같은 북마크를 사용하세요.")
-                                    Button(onClick = { page = Page.ServerConnection }) { Text("서버 연결") }
+                                    Text("서버에 연결해 웹과 휴대폰에서 같은 북마크를 사용하세요.",
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    PrimaryButton(onClick = { page = Page.ServerConnection }) { Text("서버 연결") }
                                 }
                             }
                         } else {
@@ -316,10 +286,16 @@ fun LinktiveScreen(library: LibraryRepository, syncNow: () -> Unit) {
                             onBusy = { busy = it },
                         )
                         Page.Edit, Page.Detail -> if (selected == null) {
-                            Box(Modifier.padding(16.dp)) {
-                                EmptyMessage(Icons.AutoMirrored.Filled.List,
-                                    if (loadingDetail) "북마크를 불러오는 중" else "북마크를 불러오지 못했습니다",
-                                    if (loadingDetail) null else "서버 연결을 확인하고 목록에서 다시 열어 주세요.")
+                            Box(Modifier.padding(ScreenGutter)) {
+                                if (loadingDetail) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                                        Text("북마크를 불러오는 중", style = MaterialTheme.typography.bodyMedium)
+                                    }
+                                } else {
+                                    EmptyMessage(Icons.Filled.Info, "북마크를 불러오지 못했습니다",
+                                        "서버 연결을 확인하고 목록에서 다시 열어 주세요.")
+                                }
                             }
                         } else if (page == Page.Edit) {
                             BookmarkEditor(
@@ -383,26 +359,33 @@ private fun ScreenHeading(
     onSettings: () -> Unit,
 ) {
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+        Modifier.fillMaxWidth().padding(
+            start = if (page == Page.Library) ScreenGutter else 8.dp, end = 12.dp, top = 4.dp, bottom = 4.dp,
+        ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (page == Page.Library) {
-            Image(painterResource(R.drawable.linktive_icon), null, Modifier.padding(start = 8.dp, end = 6.dp).size(22.dp))
+            Image(painterResource(R.drawable.linktive_icon), null, Modifier.padding(end = 8.dp).size(24.dp))
         } else {
-            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "뒤로") }
+            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "뒤로", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
-        Text(page.title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,
-            maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(page.title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge,
+            fontWeight = if (page == Page.Library) FontWeight.Bold else FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
         if (page == Page.Library) {
             IconButton(onClick = onServer) {
                 BadgedBox(badge = {
                     if (pending > 0) Badge { Text(if (pending > 99) "99+" else pending.toString()) }
-                }) { Icon(Icons.Filled.Refresh, "서버 및 동기화") }
+                }) { HeaderIcon(Icons.Filled.Refresh, "서버 및 동기화") }
             }
-            IconButton(onClick = onSearch) { Icon(Icons.Filled.Search, "북마크 검색") }
-            IconButton(onClick = onSettings) { Icon(Icons.Filled.Settings, "설정") }
+            IconButton(onClick = onSearch) { HeaderIcon(Icons.Filled.Search, "북마크 검색") }
+            IconButton(onClick = onSettings) { HeaderIcon(Icons.Filled.Settings, "설정") }
         }
     }
+}
+
+@Composable
+private fun HeaderIcon(icon: ImageVector, label: String) {
+    Icon(icon, label, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 internal fun actionMessage(error: Exception): String = when (error) {
@@ -426,8 +409,8 @@ internal val Bookmark.domainLabel: String
 @Composable
 internal fun DomainMark(domain: String, modifier: Modifier = Modifier) {
     Surface(
-        modifier.size(44.dp), shape = RoundedCornerShape(13.dp),
-        color = MaterialTheme.colorScheme.primaryContainer, contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        modifier.size(40.dp), shape = MaterialTheme.shapes.small,
+        color = MaterialTheme.colorScheme.surfaceContainer, contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
     ) {
         Box(contentAlignment = Alignment.Center) {
             Text(domain.take(1).uppercase(), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
@@ -439,11 +422,11 @@ internal fun DomainMark(domain: String, modifier: Modifier = Modifier) {
 internal fun EmptyMessage(icon: ImageVector, title: String, description: String? = null) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = RoundedCornerShape(20.dp),
+        shape = MaterialTheme.shapes.large,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(Modifier.padding(22.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            Icon(icon, null, Modifier.size(28.dp), tint = MaterialTheme.colorScheme.primary)
+        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            Icon(icon, null, Modifier.size(24.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             description?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
@@ -456,16 +439,29 @@ internal fun ChoiceMenu(
     choices: List<Pair<String, String>>,
     emptyLabel: String? = null,
     enabled: Boolean = true,
+    compact: Boolean = false,
     onChoice: (String?) -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
     Box {
-        TextButton(enabled = enabled && (choices.isNotEmpty() || emptyLabel != null), onClick = { open = true }) {
-            Text(label, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Spacer(Modifier.size(4.dp))
+        val select: @Composable RowScope.() -> Unit = {
+            Text(label, Modifier.weight(1f, fill = !compact), maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.size(6.dp))
             Icon(Icons.Filled.KeyboardArrowDown, null, Modifier.size(18.dp))
         }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+        val available = enabled && (choices.isNotEmpty() || emptyLabel != null)
+        if (compact) {
+            TextButton(onClick = { open = true }, enabled = available,
+                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant)) {
+                select(this)
+            }
+        } else {
+            SecondaryButton(onClick = { open = true }, enabled = available, modifier = Modifier.fillMaxWidth()) {
+                select(this)
+            }
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false },
+            shape = MaterialTheme.shapes.medium, containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
             if (emptyLabel != null) DropdownMenuItem(text = { Text(emptyLabel) }, onClick = {
                 open = false
                 onChoice(null)
