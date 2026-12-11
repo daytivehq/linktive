@@ -22,6 +22,14 @@ class ConnectionStore(context: Context) {
     private val preferences = context.getSharedPreferences("connection", Context.MODE_PRIVATE)
     private val mutableConnection = MutableStateFlow(load())
     val current = mutableConnection.asStateFlow()
+    private val mutableLastSync = MutableStateFlow(preferences.getLong("last_sync", 0))
+    val lastSync = mutableLastSync.asStateFlow()
+
+    fun recordSync() {
+        val time = System.currentTimeMillis()
+        preferences.edit().putLong("last_sync", time).apply()
+        mutableLastSync.value = time
+    }
 
     fun save(connection: Connection, apiKey: String) {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")

@@ -2,6 +2,8 @@ package com.daytive.linktive
 
 import android.app.Application
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
 import androidx.room.Room
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
@@ -16,15 +18,20 @@ import androidx.work.WorkerParameters
 import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
+import org.json.JSONArray
 import org.json.JSONException
+import org.json.JSONObject
 
 class LinktiveApplication : Application() {
     val library by lazy { LibraryRepository(this) }
@@ -39,7 +46,20 @@ class LibraryRepository(private val context: Context) {
     val connection = savedConnection.current
     val spaces = dao.observeSpaces()
     val bookmarks = dao.observeBookmarks()
+    val collections = dao.observeCollections()
+    val savedFilters = dao.observeSavedFilters()
     val pending = dao.observePending()
+    val lastSync = savedConnection.lastSync
+    val networkAvailable = callbackFlow {
+        val manager = context.getSystemService(ConnectivityManager::class.java)
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) { trySend(true) }
+            override fun onLost(network: Network) { trySend(false) }
+        }
+        trySend(manager.activeNetwork != null)
+        manager.registerDefaultNetworkCallback(callback)
+        awaitClose { manager.unregisterNetworkCallback(callback) }
+    }
     private val mutableSyncState = MutableStateFlow(SyncState.Idle)
     val syncState = mutableSyncState.asStateFlow()
     private val changes = Mutex()
@@ -85,12 +105,22 @@ class LibraryRepository(private val context: Context) {
         scheduleSync(context, ExistingWorkPolicy.KEEP)
     }
 
-    suspend fun queue(link: SharedLink, requestId: String): Boolean = withContext(Dispatchers.IO) {
-        val default = connection.value?.defaultSpaceId
-        dao.queue(PendingShare(requestId, default, link.url, link.title, System.currentTimeMillis()))
+    suspend fun queue(
+        link: SharedLink,
+        requestId: String,
+        spaceId: String? = null,
+        collectionId: String? = null,
+        tags: List<String> = emptyList(),
+    ): Boolean = withContext(Dispatchers.IO) {
+        val destination = spaceId ?: connection.value?.defaultSpaceId
+        dao.queue(PendingShare(
+            requestId, destination, link.url, link.title, System.currentTimeMillis(),
+            collectionId = collectionId,
+            tagsJson = tags.takeIf { it.isNotEmpty() }?.let { JSONArray(it).toString() },
+        ))
         schedulePeriodicSync(context)
         scheduleSync(context, ExistingWorkPolicy.APPEND_OR_REPLACE)
-        default != null
+        destination != null
     }
 
     suspend fun changePendingSpace(id: String, spaceId: String) = withContext(Dispatchers.IO) {
@@ -103,6 +133,57 @@ class LibraryRepository(private val context: Context) {
 
     suspend fun dismissPending(id: String) = withContext(Dispatchers.IO) {
         changes.withLock { dao.removePending(id) }
+    }
+
+    suspend fun saveWithoutCollection(id: String) = withContext(Dispatchers.IO) {
+        changes.withLock { dao.clearPendingCollection(id, UUID.randomUUID().toString()) }
+        scheduleSync(context, ExistingWorkPolicy.APPEND_OR_REPLACE)
+    }
+
+    suspend fun collections(spaceId: String): List<BookmarkCollection> = withContext(Dispatchers.IO) {
+        connectedServer().collections(spaceId)
+    }
+
+    suspend fun search(query: String, spaceIds: List<String>): List<Bookmark> = withContext(Dispatchers.IO) {
+        val server = connectedServer()
+        spaceIds.flatMap { downloadBookmarks(server, it, query) }
+    }
+
+    suspend fun refreshBookmark(spaceId: String, id: String): Bookmark = withContext(Dispatchers.IO) {
+        changes.withLock {
+            try {
+                connectedServer().bookmark(spaceId, id).also { dao.putBookmarks(listOf(it)) }
+            } catch (error: ServerFailure) {
+                if (error.status == 403 || error.status == 404) dao.removeBookmark(spaceId, id)
+                throw error
+            }
+        }
+    }
+
+    suspend fun update(bookmark: Bookmark, fields: JSONObject): Unit = withContext(Dispatchers.IO) {
+        changes.withLock {
+            require(bookmark.updatedAt.isNotBlank()) { "동기화 후 다시 편집해 주세요." }
+            try {
+                dao.putBookmarks(listOf(connectedServer().update(bookmark, fields)))
+            } catch (conflict: BookmarkConflict) {
+                dao.putBookmarks(listOf(conflict.latest))
+                throw conflict
+            }
+        }
+    }
+
+    suspend fun delete(bookmark: Bookmark): Unit = withContext(Dispatchers.IO) {
+        changes.withLock {
+            connectedServer().delete(bookmark)
+            dao.removeBookmark(bookmark.spaceId, bookmark.id)
+        }
+    }
+
+    private fun connectedServer(): Server {
+        val config = connection.value ?: throw ServerFailure(401)
+        val base = parseServerAddress(config.serverUrl, BuildConfig.DEBUG) ?: throw ServerFailure(401)
+        val key = savedConnection.apiKey() ?: throw ServerFailure(401)
+        return Server(base, key, http)
     }
 
     suspend fun synchronize(): Boolean = withContext(Dispatchers.IO) {
@@ -125,15 +206,23 @@ class LibraryRepository(private val context: Context) {
                 dao.replaceSpaces(profile.spaces)
                 pushPending(server, profile.spaces, config.defaultSpaceId)
                 for (space in profile.spaces) {
-                    try {
-                        dao.replaceBookmarks(space.id, downloadBookmarks(server, space.id))
+                    val bookmarks = try {
+                        downloadBookmarks(server, space.id)
                     } catch (error: ServerFailure) {
                         if (error.status !in listOf(403, 404)) throw error
-                        dao.clearBookmarks(space.id)
+                        dao.replaceWorkspaceData(space.id, emptyList(), emptyList(), emptyList())
+                        continue
                     }
+                    val collections = optionalWorkspaceList { server.collections(space.id) }
+                    val filters = optionalWorkspaceList { server.savedFilters(space.id) }
+                    dao.replaceWorkspaceData(space.id, bookmarks, collections, filters)
                 }
+                savedConnection.recordSync()
                 mutableSyncState.value = SyncState.Synced
                 true
+            } catch (error: CancellationException) {
+                mutableSyncState.value = SyncState.Idle
+                throw error
             } catch (error: ServerFailure) {
                 if (error.status == 401) {
                     mutableSyncState.value = SyncState.Reconnect
@@ -150,6 +239,13 @@ class LibraryRepository(private val context: Context) {
                 false
             }
         }
+    }
+
+    private fun <T> optionalWorkspaceList(load: () -> List<T>): List<T> = try {
+        load()
+    } catch (error: ServerFailure) {
+        if (error.status !in listOf(403, 404)) throw error
+        emptyList()
     }
 
     private suspend fun pushPending(server: Server, spaces: List<Space>, default: String?) {
@@ -170,10 +266,13 @@ class LibraryRepository(private val context: Context) {
                 if (share.spaceId == null) dao.retarget(share.id, spaceId, share.id)
                 try {
                     dao.finishShare(share.id, server.create(spaceId, share))
+                } catch (_: DuplicateBookmark) {
+                    dao.flag(share.id, "duplicate")
                 } catch (error: ServerFailure) {
                     when (error.status) {
                         403, 404 -> dao.flag(share.id, "choose_space")
-                        400, 409 -> dao.flag(share.id, "rejected")
+                        400 -> dao.flag(share.id, if (share.collectionId == null) "rejected" else "choose_collection")
+                        409 -> dao.flag(share.id, "rejected")
                         else -> throw error
                     }
                 }
@@ -182,12 +281,12 @@ class LibraryRepository(private val context: Context) {
         }
     }
 
-    private fun downloadBookmarks(server: Server, id: String): List<Bookmark> {
+    private fun downloadBookmarks(server: Server, id: String, search: String? = null): List<Bookmark> {
         val bookmarks = linkedMapOf<String, Bookmark>()
         var offset = 0
         var expected: Int? = null
         while (true) {
-            val page = server.bookmarks(id, offset)
+            val page = server.bookmarks(id, offset, search)
             if (expected != null && expected != page.total) throw SnapshotChanged()
             expected = page.total
             for (bookmark in page.items) {
