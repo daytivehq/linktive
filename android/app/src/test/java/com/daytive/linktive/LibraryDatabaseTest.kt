@@ -17,6 +17,30 @@ import org.robolectric.annotation.SQLiteMode
 @Config(sdk = [33], application = Application::class)
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class LibraryDatabaseTest {
+    @Test fun connectionResetKeepsPendingLinksUntilTheUserChoosesANewDestination() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        val database = Room.inMemoryDatabaseBuilder(context, LibraryDatabase::class.java).build()
+        try {
+            val dao = database.library()
+            dao.replaceSpaces(listOf(Space("old", "Old", "owner")))
+            dao.replaceWorkspaceData("old", emptyList(), listOf(BookmarkCollection("folder", "Old folder", null, "old")), emptyList())
+            val pending = PendingShare("req", "old", "https://example.org/", "Queued", 1, collectionId = "folder")
+            dao.queue(pending)
+            dao.resetConnectionData()
+            dao.replaceSpaces(listOf(Space("new", "New", "owner")))
+            dao.assignUnassigned("new")
+
+            assertEquals(emptyList<BookmarkCollection>(), dao.observeCollections().first())
+            assertEquals(listOf(pending.copy(spaceId = null, collectionId = null, issue = "choose_space")), dao.observePending().first())
+            assertEquals(emptyList<PendingShare>(), dao.pendingBatch(10))
+
+            dao.retarget("req", "new", "new-req")
+            assertEquals(listOf(pending.copy(id = "new-req", spaceId = "new", collectionId = null)), dao.pendingBatch(10))
+        } finally {
+            database.close()
+        }
+    }
+
     @Test fun upgradesTheOriginalAppWithoutLosingPendingSharesOrCachedBookmarks() = runBlocking {
         val context = RuntimeEnvironment.getApplication()
         val name = "original-library.db"

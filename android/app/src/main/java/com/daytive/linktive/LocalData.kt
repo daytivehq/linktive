@@ -34,6 +34,8 @@ data class Bookmark(
     @ColumnInfo(defaultValue = "0") val favorite: Boolean = false,
     @ColumnInfo(defaultValue = "''") val updatedAt: String = "",
     val tagsJson: String? = null,
+    @ColumnInfo(defaultValue = "'unknown'") val linkStatus: String = "unknown",
+    @ColumnInfo(defaultValue = "''") val archiveStatus: String = "",
 ) {
     val tagNames: List<String>
         get() = tagsJson?.let(::decodeTags) ?: tags.split(" · ").filter(String::isNotBlank)
@@ -85,8 +87,28 @@ abstract class LibraryDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     abstract suspend fun queue(share: PendingShare)
 
-    @Query("UPDATE pending_shares SET spaceId = :spaceId, issue = NULL WHERE spaceId IS NULL")
+    @Query("UPDATE pending_shares SET spaceId = :spaceId, issue = NULL WHERE spaceId IS NULL AND (issue IS NULL OR issue = 'choose_default')")
     abstract suspend fun assignUnassigned(spaceId: String)
+
+    @Query("UPDATE pending_shares SET spaceId = NULL, collectionId = NULL, issue = 'choose_space'")
+    abstract suspend fun holdPendingForNewConnection()
+
+    @Transaction
+    open suspend fun resetConnectionData() {
+        holdPendingForNewConnection()
+        replaceSpaces(emptyList())
+    }
+
+    @Query("""
+        SELECT name FROM bookmark_collections WHERE spaceId = :spaceId AND id = :collectionId
+        UNION ALL
+        SELECT collectionName FROM bookmarks WHERE spaceId = :spaceId AND collectionId = :collectionId AND collectionName <> ''
+        LIMIT 1
+    """)
+    abstract suspend fun collectionName(spaceId: String, collectionId: String): String?
+
+    @Query("SELECT * FROM bookmarks WHERE spaceId = :spaceId AND id = :id")
+    abstract suspend fun findBookmark(spaceId: String, id: String): Bookmark?
 
     @Query("""
         UPDATE pending_shares SET id = :requestId, spaceId = :spaceId, issue = NULL,
@@ -173,8 +195,8 @@ abstract class LibraryDao {
 
 @Database(
     entities = [Space::class, Bookmark::class, PendingShare::class, BookmarkCollection::class, SavedFilter::class],
-    version = 3,
-    autoMigrations = [AutoMigration(from = 1, to = 2), AutoMigration(from = 2, to = 3)],
+    version = 4,
+    autoMigrations = [AutoMigration(from = 1, to = 2), AutoMigration(from = 2, to = 3), AutoMigration(from = 3, to = 4)],
 )
 abstract class LibraryDatabase : RoomDatabase() {
     abstract fun library(): LibraryDao

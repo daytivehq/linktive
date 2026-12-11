@@ -68,6 +68,10 @@ func TestCollectionsBookmarksAndKoreanHybridSearch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateBookmark bm1 failed: %v", err)
 	}
+	detail, err := st.GetBookmark(ctx, ws.ID, bm1.ID)
+	if err != nil || detail.CollectionID == nil || *detail.CollectionID != rootCol.ID || detail.CollectionName != rootCol.Name {
+		t.Fatalf("GetBookmark collection = %v / %q (error %v), want %q", detail.CollectionID, detail.CollectionName, err, rootCol.Name)
+	}
 
 	// Duplicate URL check.
 	if _, err := st.CreateBookmark(ctx, store.CreateBookmarkInput{

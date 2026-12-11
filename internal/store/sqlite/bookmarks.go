@@ -142,10 +142,12 @@ func (s *Store) CreateBookmark(ctx context.Context, input store.CreateBookmarkIn
 // GetBookmark fetches a single bookmark with its tags within a workspace.
 func (s *Store) GetBookmark(ctx context.Context, workspaceID, bookmarkID string) (domain.Bookmark, error) {
 	bm, err := s.scanBookmark(s.db.QueryRowContext(ctx, `
-		SELECT id, workspace_id, collection_id, created_by, url, normalized_url, domain,
-		       title, description, note, favicon_url, thumbnail_url, is_favorite, link_status,
-		       last_checked_at, created_at, updated_at
-		FROM bookmarks WHERE id = ? AND workspace_id = ?
+		SELECT b.id, b.workspace_id, b.collection_id, b.created_by, b.url, b.normalized_url, b.domain,
+		       b.title, b.description, b.note, b.favicon_url, b.thumbnail_url, b.is_favorite, b.link_status,
+		       b.last_checked_at, b.created_at, b.updated_at, COALESCE(c.name, '')
+		FROM bookmarks b
+		LEFT JOIN collections c ON c.id = b.collection_id AND c.workspace_id = b.workspace_id
+		WHERE b.id = ? AND b.workspace_id = ?
 	`, bookmarkID, workspaceID))
 	if err != nil {
 		return domain.Bookmark{}, err
@@ -1088,7 +1090,7 @@ func (s *Store) scanBookmark(row *sql.Row) (domain.Bookmark, error) {
 	err := row.Scan(
 		&bm.ID, &bm.WorkspaceID, &colID, &bm.CreatedBy, &bm.URL, &bm.NormalizedURL, &bm.Domain,
 		&bm.Title, &bm.Description, &bm.Note, &bm.FaviconURL, &bm.ThumbnailURL, &isFav, &status,
-		&lastChecked, &createdAt, &updatedAt,
+		&lastChecked, &createdAt, &updatedAt, &bm.CollectionName,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.Bookmark{}, store.ErrNotFound

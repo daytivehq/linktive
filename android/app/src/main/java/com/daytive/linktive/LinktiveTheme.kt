@@ -1,6 +1,7 @@
 package com.daytive.linktive
 
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -19,13 +20,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Shapes
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
@@ -82,11 +84,13 @@ private val darkColors = darkColorScheme(
 )
 
 private val defaults = Typography()
+private fun TextStyle.withFontPadding() = copy(platformStyle = PlatformTextStyle(includeFontPadding = true))
+
 private val typography = Typography(
-    headlineMedium = defaults.headlineMedium.copy(fontSize = 28.sp, lineHeight = 36.sp, fontWeight = FontWeight.Bold),
-    headlineSmall = defaults.headlineSmall.copy(fontSize = 24.sp, lineHeight = 33.sp, fontWeight = FontWeight.Bold),
-    titleLarge = defaults.titleLarge.copy(fontSize = 20.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold),
-    titleMedium = defaults.titleMedium.copy(fontSize = 16.sp, lineHeight = 23.sp, fontWeight = FontWeight.SemiBold),
+    headlineMedium = defaults.headlineMedium.copy(fontSize = 28.sp, lineHeight = 36.sp, fontWeight = FontWeight.Bold).withFontPadding(),
+    headlineSmall = defaults.headlineSmall.copy(fontSize = 24.sp, lineHeight = 33.sp, fontWeight = FontWeight.Bold).withFontPadding(),
+    titleLarge = defaults.titleLarge.copy(fontSize = 20.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold).withFontPadding(),
+    titleMedium = defaults.titleMedium.copy(fontSize = 16.sp, lineHeight = 23.sp, fontWeight = FontWeight.SemiBold).withFontPadding(),
     bodyLarge = defaults.bodyLarge.copy(letterSpacing = 0.sp),
     bodyMedium = defaults.bodyMedium.copy(lineHeight = 22.sp, letterSpacing = 0.sp),
     bodySmall = defaults.bodySmall.copy(lineHeight = 18.sp, letterSpacing = 0.sp),
@@ -127,17 +131,10 @@ internal fun Section(
 ) {
     Column(Modifier.fillMaxWidth()) {
         if (divided) HorizontalDivider(Modifier.padding(bottom = 16.dp))
-        Surface(
-            shape = MaterialTheme.shapes.large,
-            color = if (emphasized) MaterialTheme.colorScheme.surfaceContainerLow else Color.Transparent,
-            contentColor = MaterialTheme.colorScheme.onSurface,
-        ) {
-            Column(
-                Modifier.fillMaxWidth().padding(if (emphasized) 16.dp else 0.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                content = content,
-            )
-        }
+        val background = if (emphasized) {
+            Modifier.background(MaterialTheme.colorScheme.surfaceContainerLow, MaterialTheme.shapes.large).padding(16.dp)
+        } else Modifier
+        Column(Modifier.fillMaxWidth().then(background), verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
     }
 }
 
@@ -169,7 +166,7 @@ internal fun SecondaryButton(
 internal fun LinkField(
     value: String,
     onValueChange: (String) -> Unit,
-    label: @Composable () -> Unit,
+    label: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier.fillMaxWidth(),
     placeholder: (@Composable () -> Unit)? = null,
     supportingText: (@Composable () -> Unit)? = null,

@@ -20,6 +20,7 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -63,6 +64,7 @@ class LibraryRepository(private val context: Context) {
     private val mutableSyncState = MutableStateFlow(SyncState.Idle)
     val syncState = mutableSyncState.asStateFlow()
     private val changes = Mutex()
+    private val connectionQueue = Mutex()
 
     private val http = OkHttpClient.Builder()
         .followRedirects(false)
@@ -105,6 +107,18 @@ class LibraryRepository(private val context: Context) {
         scheduleSync(context, ExistingWorkPolicy.KEEP)
     }
 
+    suspend fun resetConnection() = withContext(Dispatchers.IO) {
+        changes.withLock {
+            connectionQueue.withLock {
+                withContext(NonCancellable) {
+                    dao.resetConnectionData()
+                    savedConnection.reset()
+                    mutableSyncState.value = SyncState.Idle
+                }
+            }
+        }
+    }
+
     suspend fun queue(
         link: SharedLink,
         requestId: String,
@@ -112,12 +126,15 @@ class LibraryRepository(private val context: Context) {
         collectionId: String? = null,
         tags: List<String> = emptyList(),
     ): Boolean = withContext(Dispatchers.IO) {
-        val destination = spaceId ?: connection.value?.defaultSpaceId
-        dao.queue(PendingShare(
-            requestId, destination, link.url, link.title, System.currentTimeMillis(),
-            collectionId = collectionId,
-            tagsJson = tags.takeIf { it.isNotEmpty() }?.let { JSONArray(it).toString() },
-        ))
+        val destination = connectionQueue.withLock {
+            val target = spaceId ?: connection.value?.defaultSpaceId
+            dao.queue(PendingShare(
+                requestId, target, link.url, link.title, System.currentTimeMillis(),
+                collectionId = collectionId,
+                tagsJson = tags.takeIf { it.isNotEmpty() }?.let { JSONArray(it).toString() },
+            ))
+            target
+        }
         schedulePeriodicSync(context)
         scheduleSync(context, ExistingWorkPolicy.APPEND_OR_REPLACE)
         destination != null
@@ -152,7 +169,7 @@ class LibraryRepository(private val context: Context) {
     suspend fun refreshBookmark(spaceId: String, id: String): Bookmark = withContext(Dispatchers.IO) {
         changes.withLock {
             try {
-                connectedServer().bookmark(spaceId, id).also { dao.putBookmarks(listOf(it)) }
+                cacheBookmark(connectedServer().bookmark(spaceId, id))
             } catch (error: ServerFailure) {
                 if (error.status == 403 || error.status == 404) dao.removeBookmark(spaceId, id)
                 throw error
@@ -160,13 +177,37 @@ class LibraryRepository(private val context: Context) {
         }
     }
 
+    suspend fun checkLink(bookmark: Bookmark) = withContext(Dispatchers.IO) {
+        changes.withLock { cacheBookmark(connectedServer().checkLink(bookmark)) }
+    }
+
+    suspend fun article(bookmark: Bookmark, create: Boolean = false): BookmarkedArticle = withContext(Dispatchers.IO) {
+        if (create) {
+            changes.withLock {
+                connectedServer().article(bookmark, create = true).also { article ->
+                    val cached = dao.findBookmark(bookmark.spaceId, bookmark.id) ?: bookmark
+                    cacheBookmark(cached.copy(archiveStatus = article.status))
+                }
+            }
+        } else connectedServer().article(bookmark)
+    }
+
+    private suspend fun cacheBookmark(bookmark: Bookmark): Bookmark {
+        val resolved = if (bookmark.collectionName.isBlank() && bookmark.collectionId != null) {
+            val name = dao.collectionName(bookmark.spaceId, bookmark.collectionId)
+            bookmark.copy(collectionName = name.orEmpty())
+        } else bookmark
+        dao.putBookmarks(listOf(resolved))
+        return resolved
+    }
+
     suspend fun update(bookmark: Bookmark, fields: JSONObject): Unit = withContext(Dispatchers.IO) {
         changes.withLock {
             require(bookmark.updatedAt.isNotBlank()) { "동기화 후 다시 편집해 주세요." }
             try {
-                dao.putBookmarks(listOf(connectedServer().update(bookmark, fields)))
+                cacheBookmark(connectedServer().update(bookmark, fields))
             } catch (conflict: BookmarkConflict) {
-                dao.putBookmarks(listOf(conflict.latest))
+                cacheBookmark(conflict.latest)
                 throw conflict
             }
         }

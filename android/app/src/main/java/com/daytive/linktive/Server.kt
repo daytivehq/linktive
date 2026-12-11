@@ -43,6 +43,7 @@ fun parseServerAddress(raw: String, allowDevelopmentHttp: Boolean): HttpUrl? {
 
 data class Profile(val userId: String, val defaultSpace: String, val spaces: List<Space>)
 data class BookmarkPage(val items: List<Bookmark>, val total: Int)
+data class BookmarkedArticle(val status: String, val title: String, val text: String, val html: String, val error: String?)
 
 class ServerFailure(val status: Int) : IOException("서버 응답: HTTP $status")
 class BookmarkConflict(val latest: Bookmark) : IOException("웹 또는 다른 기기에서 북마크가 변경되었습니다.")
@@ -115,6 +116,24 @@ class Server(
     fun bookmark(spaceId: String, id: String): Bookmark =
         decodeBookmark(call("workspaces", spaceId, "bookmarks", id))
 
+    fun checkLink(bookmark: Bookmark): Bookmark =
+        decodeBookmark(call("workspaces", bookmark.spaceId, "bookmarks", bookmark.id, "check-link",
+            method = "POST", body = JSONObject()))
+
+    fun article(bookmark: Bookmark, create: Boolean = false): BookmarkedArticle {
+        val data = call(
+            "workspaces", bookmark.spaceId, "bookmarks", bookmark.id, "archive",
+            method = if (create) "POST" else "GET", body = if (create) JSONObject() else null,
+        )
+        return BookmarkedArticle(
+            status = data.optString("status"),
+            title = data.optString("title"),
+            text = data.optString("content_text"),
+            html = data.optString("content_html").ifBlank { data.optString("snapshot_html") },
+            error = data.optionalString("error_message"),
+        )
+    }
+
     fun update(bookmark: Bookmark, changes: JSONObject): Bookmark {
         changes.put("expected_updated_at", bookmark.updatedAt)
         return decodeBookmark(call(
@@ -176,6 +195,8 @@ class Server(
             favorite = data.optBoolean("is_favorite"),
             updatedAt = data.optString("updated_at"),
             tagsJson = tags?.toString(),
+            linkStatus = data.optString("link_status", "unknown"),
+            archiveStatus = data.optString("archive_status"),
         )
     }
 }

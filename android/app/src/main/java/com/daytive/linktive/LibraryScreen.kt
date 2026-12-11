@@ -2,8 +2,13 @@ package com.daytive.linktive
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -15,6 +20,8 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -30,8 +37,9 @@ import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -39,6 +47,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -59,7 +69,9 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
@@ -74,7 +86,7 @@ private enum class Page(val title: String) {
     ServerConnection("서버 연결 설정"),
     Settings("설정"),
     Add("링크 추가"),
-    Detail("북마크 상세"),
+    Detail("북마크 세부정보"),
     Edit("북마크 편집"),
 }
 
@@ -108,7 +120,20 @@ fun LinktiveScreen(library: LibraryRepository, syncNow: () -> Unit) {
     var busy by remember { mutableStateOf(false) }
     var searchFocus by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
-    var filters by rememberSaveable(stateSaver = BrowseFilters.Saver) { mutableStateOf(BrowseFilters()) }
+    var homeFilters by rememberSaveable(stateSaver = BrowseFilters.Saver) { mutableStateOf(BrowseFilters()) }
+    var homePicked by rememberSaveable { mutableStateOf(false) }
+    var searchFilters by rememberSaveable(stateSaver = BrowseFilters.Saver) { mutableStateOf(BrowseFilters()) }
+    val drawer = rememberDrawerState(DrawerValue.Closed)
+    val initialScope = BrowseFilters(spaceId = spaces.firstOrNull { it.id == preferences.startupSpaceId }?.id)
+    val homeScope = if (homePicked) homeFilters else initialScope
+    val filters = if (page == Page.Search) searchFilters else homeScope
+    val allCollections = remember(collections, bookmarks) {
+        val inferred = bookmarks.mapNotNull {
+            if (it.collectionId == null || it.collectionName.isBlank()) null
+            else BookmarkCollection(it.collectionId, it.collectionName, null, it.spaceId)
+        }
+        (collections + inferred).distinctBy { it.spaceId to it.id }
+    }
 
     val selected = bookmarks.firstOrNull { it.id == selectedId && it.spaceId == selectedSpaceId }
         ?: openedResult?.takeIf { it.id == selectedId && it.spaceId == selectedSpaceId }
@@ -117,6 +142,16 @@ fun LinktiveScreen(library: LibraryRepository, syncNow: () -> Unit) {
         it.id == filters.savedFilterId && (selectedSpace == null || it.spaceId == selectedSpace.id)
     }
     val browseSpace = selectedSpace?.id ?: savedFilter?.spaceId
+    val scopeLabel = when {
+        filters.favorites -> "즐겨찾기"
+        filters.brokenLinks -> "링크 점검"
+        filters.collectionId == UNCOLLECTED -> "미분류"
+        filters.collectionId != null -> allCollections.firstOrNull {
+            it.id == filters.collectionId && (browseSpace == null || it.spaceId == browseSpace)
+        }?.name
+        filters.tag != null -> "#${filters.tag}"
+        else -> savedFilter?.name ?: selectedSpace?.name
+    }
 
     fun showMessage(message: String) {
         scope.launch { snackbar.showSnackbar(message) }
@@ -192,156 +227,187 @@ fun LinktiveScreen(library: LibraryRepository, syncNow: () -> Unit) {
     }
 
     BackHandler(enabled = page != Page.Library) { returnToParent() }
+    BackHandler(enabled = drawer.isOpen) { scope.launch { drawer.close() } }
 
     LinktiveTheme {
-        Scaffold(
-            containerColor = MaterialTheme.colorScheme.surface,
-            snackbarHost = { SnackbarHost(snackbar) },
-            floatingActionButton = {
-                if (page == Page.Library && connection != null && writable.isNotEmpty()) {
-                    FloatingActionButton(
-                        onClick = { page = Page.Add },
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary,
-                        shape = MaterialTheme.shapes.large,
-                    ) { Icon(Icons.Filled.Add, "링크 추가") }
+        ModalNavigationDrawer(
+            drawerState = drawer,
+            gesturesEnabled = drawer.isOpen,
+            drawerContent = {
+                LibraryNavigation(spaces, bookmarks, allCollections, savedFilters, homeScope) { chosen ->
+                    homeFilters = chosen
+                    homePicked = true
+                    bookmarkList.requestScrollToItem(0)
+                    scope.launch { drawer.close() }
                 }
             },
-        ) { insets ->
-            Box(Modifier.fillMaxSize().padding(insets).consumeWindowInsets(insets), contentAlignment = Alignment.TopCenter) {
-                Column(Modifier.widthIn(max = 760.dp).fillMaxSize().imePadding()) {
-                    ScreenHeading(
-                        page = page,
-                        pending = pending.size,
-                        onBack = ::returnToParent,
-                        onServer = { page = Page.Server },
-                        onSearch = {
-                            query = ""
-                            searchFocus = true
-                            searchList.requestScrollToItem(0)
-                            page = Page.Search
-                        },
-                        onSettings = { page = Page.Settings },
-                    )
-                    when (page) {
-                        Page.Library, Page.Search -> if (connection == null && page == Page.Library) {
-                            Column(Modifier.verticalScroll(rememberScrollState()).padding(ScreenGutter)) {
-                                Section(emphasized = true) {
-                                    Text("내 서버 연결하기", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                                    Text("서버에 연결해 웹과 휴대폰에서 같은 북마크를 사용하세요.",
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    PrimaryButton(onClick = { page = Page.ServerConnection }) { Text("서버 연결") }
-                                }
-                            }
-                        } else {
-                            val isSearch = page == Page.Search
-                            if (isSearch) SearchInput(
-                                query, onQuery = {
-                                    query = it
-                                    searchList.requestScrollToItem(0)
-                                },
-                                requestFocus = searchFocus,
-                                onFocusRequested = { searchFocus = false },
-                            )
-                            BrowsePage(
-                                library = library,
-                                spaces = spaces,
-                                bookmarks = bookmarks,
-                                collections = collections,
-                                savedFilters = savedFilters,
-                                savedFilter = savedFilter,
-                                browseSpace = browseSpace,
-                                filters = filters,
-                                onFilters = {
-                                    filters = it
-                                    bookmarkList.requestScrollToItem(0)
-                                    searchList.requestScrollToItem(0)
-                                },
-                                preferences = preferences,
-                                onOrder = {
-                                    updatePreferences(preferences.copy(order = it))
-                                    bookmarkList.requestScrollToItem(0)
-                                },
-                                query = query.trim().takeIf { isSearch }.orEmpty(),
-                                state = if (isSearch) searchList else bookmarkList,
-                                isSearch = isSearch,
-                                serverUnavailable = syncState == SyncState.ServerUnavailable || syncState == SyncState.Reconnect,
-                                lastSync = lastSync,
-                                onOpen = { item ->
-                                    if (preferences.opening == BookmarkOpening.Details) openDetails(item)
-                                    else openBookmarkUri(item.url, uriHandler, ::showMessage)
-                                },
-                                onDetails = ::openDetails,
-                            )
-                        }
-                        Page.Add -> BookmarkEditor(
-                            library = library,
-                            spaces = writable,
-                            defaultSpaceId = writable.firstOrNull { it.id == browseSpace }?.id ?: connection?.defaultSpaceId,
-                            onSaved = {
-                                keyboard?.hide()
-                                page = Page.Server
-                                showMessage("기기에 저장했습니다. 서버와 연결되면 동기화합니다.")
+        ) {
+            Scaffold(
+                containerColor = MaterialTheme.colorScheme.surface,
+                snackbarHost = { SnackbarHost(snackbar) },
+                floatingActionButton = {
+                    if (page == Page.Library && connection != null && writable.isNotEmpty()) {
+                        FloatingActionButton(
+                            onClick = { page = Page.Add },
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                            shape = MaterialTheme.shapes.large,
+                        ) { Icon(Icons.Filled.Add, "링크 추가") }
+                    }
+                },
+            ) { insets ->
+                Box(Modifier.fillMaxSize().padding(insets).consumeWindowInsets(insets), contentAlignment = Alignment.TopCenter) {
+                    Column(Modifier.widthIn(max = 760.dp).fillMaxSize().imePadding()) {
+                        ScreenHeading(
+                            page = page,
+                            pending = pending.size,
+                            onBack = ::returnToParent,
+                            onBrowse = { scope.launch { drawer.open() } },
+                            onServer = { page = Page.Server },
+                            onSearch = {
+                                query = ""
+                                searchFilters = initialScope
+                                searchFocus = true
+                                searchList.requestScrollToItem(0)
+                                page = Page.Search
                             },
-                            onBusy = { busy = it },
+                            onSettings = { page = Page.Settings },
                         )
-                        Page.Edit, Page.Detail -> if (selected == null) {
-                            Box(Modifier.padding(ScreenGutter)) {
-                                if (loadingDetail) {
-                                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                        LinearProgressIndicator(Modifier.fillMaxWidth())
-                                        Text("북마크를 불러오는 중", style = MaterialTheme.typography.bodyMedium)
+                        when (page) {
+                            Page.Library, Page.Search -> if (connection == null && page == Page.Library) {
+                                Column(Modifier.verticalScroll(rememberScrollState()).padding(ScreenGutter)) {
+                                    Section(emphasized = true) {
+                                        Text("내 서버 연결하기", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                        Text("서버에 연결해 웹과 휴대폰에서 같은 북마크를 사용하세요.",
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        PrimaryButton(onClick = { page = Page.ServerConnection }) { Text("서버 연결") }
                                     }
-                                } else {
-                                    EmptyMessage(Icons.Filled.Info, "북마크를 불러오지 못했습니다",
-                                        "서버 연결을 확인하고 목록에서 다시 열어 주세요.")
                                 }
+                            } else {
+                                val isSearch = page == Page.Search
+                                if (isSearch) SearchInput(
+                                    query, onQuery = {
+                                        query = it
+                                        searchList.requestScrollToItem(0)
+                                    },
+                                    requestFocus = searchFocus,
+                                    onFocusRequested = { searchFocus = false },
+                                )
+                                BrowsePage(
+                                    library = library,
+                                    spaces = spaces,
+                                    bookmarks = bookmarks,
+                                    collections = allCollections,
+                                    savedFilters = savedFilters,
+                                    savedFilter = savedFilter,
+                                    browseSpace = browseSpace,
+                                    filters = filters,
+                                    onFilters = {
+                                        searchFilters = it
+                                        searchList.requestScrollToItem(0)
+                                    },
+                                    preferences = preferences,
+                                    onOrder = {
+                                        updatePreferences(preferences.copy(order = it))
+                                        bookmarkList.requestScrollToItem(0)
+                                    },
+                                    query = query.trim().takeIf { isSearch }.orEmpty(),
+                                    state = if (isSearch) searchList else bookmarkList,
+                                    isSearch = isSearch,
+                                    scopeLabel = scopeLabel,
+                                    serverUnavailable = syncState == SyncState.ServerUnavailable || syncState == SyncState.Reconnect,
+                                    lastSync = lastSync,
+                                    onOpen = { item ->
+                                        if (preferences.opening == BookmarkOpening.Details) openDetails(item)
+                                        else openBookmarkUri(item.url, uriHandler, ::showMessage)
+                                    },
+                                    onDetails = ::openDetails,
+                                )
                             }
-                        } else if (page == Page.Edit) {
-                            BookmarkEditor(
+                            Page.Add -> BookmarkEditor(
                                 library = library,
                                 spaces = writable,
-                                bookmark = selected,
+                                cachedCollections = allCollections,
+                                defaultSpaceId = writable.firstOrNull { it.id == browseSpace }?.id ?: connection?.defaultSpaceId,
                                 onSaved = {
                                     keyboard?.hide()
-                                    page = Page.Detail
-                                    showMessage("변경사항을 저장했습니다.")
+                                    page = Page.Server
+                                    showMessage("기기에 저장했습니다. 서버와 연결되면 동기화합니다.")
                                 },
                                 onBusy = { busy = it },
                             )
-                        } else {
-                            BookmarkDetails(
-                                bookmark = selected,
-                                space = spaces.firstOrNull { it.id == selected.spaceId },
-                                busy = busy,
-                                onEdit = { page = Page.Edit },
-                                onDelete = {
+                            Page.Edit, Page.Detail -> if (selected == null) {
+                                Box(Modifier.padding(ScreenGutter)) {
+                                    if (loadingDetail) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                            LinearProgressIndicator(Modifier.fillMaxWidth())
+                                            Text("북마크를 불러오는 중", style = MaterialTheme.typography.bodyMedium)
+                                        }
+                                    } else {
+                                        EmptyMessage(Icons.Filled.Info, "북마크를 불러오지 못했습니다",
+                                            "서버 연결을 확인하고 목록에서 다시 열어 주세요.")
+                                    }
+                                }
+                            } else if (page == Page.Edit) {
+                                BookmarkEditor(
+                                    library = library,
+                                    spaces = writable,
+                                    cachedCollections = allCollections,
+                                    bookmark = selected,
+                                    onCancel = ::returnToParent,
+                                    onSaved = {
+                                        keyboard?.hide()
+                                        page = Page.Detail
+                                        showMessage("변경사항을 저장했습니다.")
+                                    },
+                                    onBusy = { busy = it },
+                                )
+                            } else {
+                                BookmarkDetails(
+                                    library = library,
+                                    bookmark = selected,
+                                    space = spaces.firstOrNull { it.id == selected.spaceId },
+                                    collections = allCollections,
+                                    busy = busy,
+                                    onEdit = { page = Page.Edit },
+                                    onDelete = {
+                                        perform(onSuccess = {
+                                            if (selectedId == selected.id && selectedSpaceId == selected.spaceId) closeDetail()
+                                        }) { library.delete(selected) }
+                                    },
+                                    onCheckLink = { perform { library.checkLink(selected) } },
+                                    onFavorite = { perform { library.update(selected, JSONObject().put("is_favorite", !selected.favorite)) } },
+                                    onMessage = ::showMessage,
+                                )
+                            }
+                            Page.Server -> {
+                                val networkAvailable by library.networkAvailable.collectAsStateWithLifecycle(initialValue = true)
+                                ServerScreen(
+                                    connection = connection, entries = pending, spaces = spaces, syncState = syncState,
+                                    lastSync = lastSync, networkAvailable = networkAvailable, syncNow = syncNow,
+                                    onConnection = { page = Page.ServerConnection },
+                                    onMove = { entry, target -> perform { library.changePendingSpace(entry.id, target.id) } },
+                                    onRemove = { entry -> perform { library.dismissPending(entry.id) } },
+                                    onClearCollection = { entry -> perform { library.saveWithoutCollection(entry.id) } },
+                                )
+                            }
+                            Page.ServerConnection -> ServerConnectionScreen(
+                                connection = connection,
+                                spaces = writable,
+                                onConnect = library::connect,
+                                onSpace = { space -> perform { library.setDefaultSpace(space.id) } },
+                                onReset = {
                                     perform(onSuccess = {
-                                        if (selectedId == selected.id && selectedSpaceId == selected.spaceId) closeDetail()
-                                    }) { library.delete(selected) }
+                                        homePicked = false
+                                        homeFilters = BrowseFilters()
+                                        searchFilters = BrowseFilters()
+                                        updatePreferences(preferences.copy(startupSpaceId = null))
+                                    }) { library.resetConnection() }
                                 },
-                                onFavorite = { perform { library.update(selected, JSONObject().put("is_favorite", !selected.favorite)) } },
-                                onMessage = ::showMessage,
+                                resetting = busy,
                             )
+                            Page.Settings -> SettingsScreen(preferences, spaces, ::updatePreferences)
                         }
-                        Page.Server -> {
-                            val networkAvailable by library.networkAvailable.collectAsStateWithLifecycle(initialValue = true)
-                            ServerScreen(
-                                connection = connection, entries = pending, spaces = spaces, syncState = syncState,
-                                lastSync = lastSync, networkAvailable = networkAvailable, syncNow = syncNow,
-                                onConnection = { page = Page.ServerConnection },
-                                onMove = { entry, target -> perform { library.changePendingSpace(entry.id, target.id) } },
-                                onRemove = { entry -> perform { library.dismissPending(entry.id) } },
-                                onClearCollection = { entry -> perform { library.saveWithoutCollection(entry.id) } },
-                            )
-                        }
-                        Page.ServerConnection -> ServerConnectionScreen(
-                            connection = connection,
-                            spaces = writable,
-                            onConnect = library::connect,
-                            onSpace = { space -> perform { library.setDefaultSpace(space.id) } },
-                        )
-                        Page.Settings -> SettingsScreen(preferences, ::updatePreferences)
                     }
                 }
             }
@@ -354,6 +420,7 @@ private fun ScreenHeading(
     page: Page,
     pending: Int,
     onBack: () -> Unit,
+    onBrowse: () -> Unit,
     onServer: () -> Unit,
     onSearch: () -> Unit,
     onSettings: () -> Unit,
@@ -365,12 +432,20 @@ private fun ScreenHeading(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (page == Page.Library) {
-            Image(painterResource(R.drawable.linktive_icon), null, Modifier.padding(end = 8.dp).size(24.dp))
+            Row(
+                Modifier.weight(1f).heightIn(min = 48.dp)
+                    .clickable(role = Role.Button, onClickLabel = "북마크 탐색 열기", onClick = onBrowse),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Image(painterResource(R.drawable.linktive_icon), null, Modifier.size(24.dp))
+                Text(page.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, maxLines = 2)
+            }
         } else {
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "뒤로", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
+            Text(page.title, Modifier.weight(1f).padding(vertical = 4.dp), style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold)
         }
-        Text(page.title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge,
-            fontWeight = if (page == Page.Library) FontWeight.Bold else FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
         if (page == Page.Library) {
             IconButton(onClick = onServer) {
                 BadgedBox(badge = {
@@ -440,9 +515,11 @@ internal fun ChoiceMenu(
     emptyLabel: String? = null,
     enabled: Boolean = true,
     compact: Boolean = false,
+    title: String = "항목 선택",
+    selectedId: String? = choices.firstOrNull { it.second == label }?.first,
     onChoice: (String?) -> Unit,
 ) {
-    var open by remember { mutableStateOf(false) }
+    var open by rememberSaveable { mutableStateOf(false) }
     Box {
         val select: @Composable RowScope.() -> Unit = {
             Text(label, Modifier.weight(1f, fill = !compact), maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -460,17 +537,65 @@ internal fun ChoiceMenu(
                 select(this)
             }
         }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false },
-            shape = MaterialTheme.shapes.medium, containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
-            if (emptyLabel != null) DropdownMenuItem(text = { Text(emptyLabel) }, onClick = {
+    }
+    if (open) {
+        val options: List<Pair<String?, String>> = listOfNotNull(emptyLabel?.let { null to it }) + choices
+        ChoiceDialog(
+            title = title,
+            options = options,
+            selectedId = selectedId,
+            onDismiss = { open = false },
+            onChoice = {
                 open = false
-                onChoice(null)
-            })
-            for ((id, name) in choices) {
-                DropdownMenuItem(text = { Text(name) }, onClick = {
-                    open = false
-                    onChoice(id)
-                })
+                onChoice(it)
+            },
+        )
+    }
+}
+
+@Composable
+internal fun ChoiceDialog(
+    title: String,
+    options: List<Pair<String?, String>>,
+    selectedId: String?,
+    onDismiss: () -> Unit,
+    onChoice: (String?) -> Unit,
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        BoxWithConstraints {
+            val selection = options.indexOfFirst { it.first == selectedId }.coerceAtLeast(0)
+            Surface(
+                shape = MaterialTheme.shapes.large,
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+            ) {
+                Column(Modifier.fillMaxWidth().heightIn(max = minOf(maxHeight * 0.84f, 560.dp))) {
+                    Text(title, Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
+                        style = MaterialTheme.typography.titleLarge)
+                    HorizontalDivider()
+                    LazyColumn(
+                        Modifier.weight(1f, fill = false).selectableGroup(),
+                        state = rememberLazyListState(initialFirstVisibleItemIndex = selection),
+                    ) {
+                        itemsIndexed(options) { index, (id, name) ->
+                            val selected = id == selectedId
+                            Row(
+                                Modifier.fillMaxWidth().heightIn(min = 52.dp)
+                                    .selectable(selected, role = Role.RadioButton, onClick = { onChoice(id) })
+                                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(name, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                                RadioButton(selected = selected, onClick = null)
+                            }
+                            if (index != options.lastIndex) HorizontalDivider()
+                        }
+                    }
+                    HorizontalDivider()
+                    TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.End).padding(horizontal = 8.dp)) {
+                        Text("닫기")
+                    }
+                }
             }
         }
     }

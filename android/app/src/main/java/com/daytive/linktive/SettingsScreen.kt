@@ -26,6 +26,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,6 +49,7 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun SettingsScreen(
     preferences: LibraryPreferences,
+    spaces: List<Space>,
     onPreferences: (LibraryPreferences) -> Unit,
 ) {
     LazyColumn(
@@ -56,8 +58,19 @@ internal fun SettingsScreen(
     ) {
         item {
             Section {
-                Text("북마크를 누를 때", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                ChoiceMenu(preferences.opening.label, BookmarkOpening.entries.map { it.name to it.label }) { name ->
+                Text("접속 시 기본 소속", style = MaterialTheme.typography.titleMedium)
+                val startup = spaces.firstOrNull { it.id == preferences.startupSpaceId }
+                ChoiceMenu(startup?.name ?: "전체 소속", spaces.map { it.id to it.name }, "전체 소속",
+                    title = "접속 시 기본 소속", selectedId = startup?.id) { id ->
+                    onPreferences(preferences.copy(startupSpaceId = id))
+                }
+            }
+        }
+        item {
+            Section(divided = true) {
+                Text("북마크 클릭 시 기본 동작", style = MaterialTheme.typography.titleMedium)
+                ChoiceMenu(preferences.opening.label, BookmarkOpening.entries.map { it.name to it.label },
+                    title = "북마크 클릭 시 기본 동작", selectedId = preferences.opening.name) { name ->
                     BookmarkOpening.entries.firstOrNull { it.name == name }?.let { onPreferences(preferences.copy(opening = it)) }
                 }
             }
@@ -90,12 +103,15 @@ internal fun ServerConnectionScreen(
     spaces: List<Space>,
     onConnect: suspend (String, String) -> Unit,
     onSpace: (Space) -> Unit,
+    onReset: () -> Unit,
+    resetting: Boolean,
 ) {
+    var confirmReset by rememberSaveable { mutableStateOf(false) }
     LazyColumn(
         contentPadding = ScreenPadding,
         verticalArrangement = Arrangement.spacedBy(SectionGap),
     ) {
-        item { ConnectionForm(connection, onConnect) }
+        item { ConnectionForm(connection, onConnect, resetting, onResetClick = { confirmReset = true }) }
         if (connection != null) item {
             Section(divided = true) {
                 val defaultSpace = spaces.firstOrNull { it.id == connection.defaultSpaceId }
@@ -105,23 +121,49 @@ internal fun ServerConnectionScreen(
                 if (spaces.isEmpty()) {
                     Text("북마크를 추가할 수 있는 소속이 없습니다.")
                 } else {
-                    ChoiceMenu(defaultSpace?.name ?: "소속 선택", spaces.map { it.id to it.name }) { id ->
+                    ChoiceMenu(defaultSpace?.name ?: "소속 선택", spaces.map { it.id to it.name },
+                        title = "공유 저장 기본 소속", selectedId = defaultSpace?.id, enabled = !resetting) { id ->
                         spaces.firstOrNull { it.id == id }?.let(onSpace)
                     }
                 }
             }
         }
     }
+    if (connection != null && confirmReset) {
+        AlertDialog(
+            onDismissRequest = { confirmReset = false },
+            title = { Text("서버 연결을 초기화할까요?") },
+            text = { Text("이 기기의 서버 연결 정보와 동기화된 캐시를 지웁니다. 저장 대기 링크는 보관되며, 새로 연결한 뒤 저장할 소속을 다시 선택할 수 있습니다.") },
+            confirmButton = {
+                TextButton(onClick = { confirmReset = false; onReset() }) { Text("연결 초기화", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { confirmReset = false }) { Text("취소") } },
+        )
+    }
 }
 
 @Composable
-private fun ConnectionForm(connection: Connection?, onConnect: suspend (String, String) -> Unit) {
+private fun ConnectionForm(
+    connection: Connection?,
+    onConnect: suspend (String, String) -> Unit,
+    resetting: Boolean,
+    onResetClick: () -> Unit,
+) {
     var url by rememberSaveable(connection?.serverUrl) { mutableStateOf(connection?.serverUrl.orEmpty()) }
     var key by remember { mutableStateOf("") }
     var message by remember { mutableStateOf<String?>(null) }
     var success by remember { mutableStateOf(false) }
-    var busy by remember { mutableStateOf(false) }
+    var connecting by remember { mutableStateOf(false) }
+    val busy = connecting || resetting
     val scope = rememberCoroutineScope()
+
+    LaunchedEffect(connection?.serverUrl) {
+        if (connection == null) {
+            key = ""
+            message = null
+            success = false
+        }
+    }
 
     Section {
         Text(if (connection == null) "서버 주소와 API 키" else "서버 연결",
@@ -145,7 +187,7 @@ private fun ConnectionForm(connection: Connection?, onConnect: suspend (String, 
             enabled = url.isNotBlank() && key.isNotBlank() && !busy,
             modifier = Modifier.fillMaxWidth(),
             onClick = {
-                busy = true
+                connecting = true
                 message = null
                 scope.launch {
                     try {
@@ -163,13 +205,16 @@ private fun ConnectionForm(connection: Connection?, onConnect: suspend (String, 
                             actionMessage(error)
                         }
                     } finally {
-                        busy = false
+                        connecting = false
                     }
                 }
             },
         ) {
             if (busy) CircularProgressIndicator(Modifier.size(18.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, strokeWidth = 2.dp)
             else Text(if (connection == null) "연결 확인 및 저장" else "API 키 갱신")
+        }
+        if (connection != null) SecondaryButton(onResetClick, enabled = !busy) {
+            Text("서버 연결 초기화", color = MaterialTheme.colorScheme.error)
         }
         message?.let { Text(it, style = MaterialTheme.typography.bodyMedium,
             color = if (success) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error) }
@@ -276,17 +321,15 @@ internal fun ServerScreen(
         }
     }
     entries.firstOrNull { it.id == moveId }?.let { entry ->
-        AlertDialog(
-            onDismissRequest = { moveId = null },
-            title = { Text("저장할 소속 선택") },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-            text = {
-                ChoiceMenu("소속 선택", writable.filter { it.id != entry.spaceId }.map { it.id to it.name }) { id ->
-                    writable.firstOrNull { it.id == id }?.let { onMove(entry, it) }
-                    moveId = null
-                }
+        ChoiceDialog(
+            title = "저장할 소속 선택",
+            options = writable.filter { it.id != entry.spaceId }.map { it.id to it.name },
+            selectedId = null,
+            onDismiss = { moveId = null },
+            onChoice = { id ->
+                writable.firstOrNull { it.id == id }?.let { onMove(entry, it) }
+                moveId = null
             },
-            confirmButton = { TextButton(onClick = { moveId = null }) { Text("닫기") } },
         )
     }
     entries.firstOrNull { it.id == removeId }?.let { entry ->

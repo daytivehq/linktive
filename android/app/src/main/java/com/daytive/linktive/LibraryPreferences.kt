@@ -54,6 +54,7 @@ internal data class LibraryPreferences(
     val opening: BookmarkOpening = BookmarkOpening.Details,
     val order: BookmarkOrder = BookmarkOrder.Newest,
     val fields: Set<BookmarkField> = setOf(BookmarkField.Tags, BookmarkField.Collection),
+    val startupSpaceId: String? = null,
 )
 
 internal class LibraryPreferencesStore(context: Context) {
@@ -68,6 +69,7 @@ internal class LibraryPreferencesStore(context: Context) {
             opening = BookmarkOpening.entries.firstOrNull { it.name == opening } ?: defaults.opening,
             order = BookmarkOrder.entries.firstOrNull { it.name == order } ?: defaults.order,
             fields = fields?.let { names -> BookmarkField.entries.filter { it.name in names }.toSet() } ?: defaults.fields,
+            startupSpaceId = preferences.getString("startup_space", null),
         )
     }
 
@@ -76,6 +78,7 @@ internal class LibraryPreferencesStore(context: Context) {
             .putString("opening", settings.opening.name)
             .putString("order", settings.order.name)
             .putStringSet("fields", settings.fields.map(BookmarkField::name).toSet())
+            .putString("startup_space", settings.startupSpaceId)
             .apply()
     }
 }

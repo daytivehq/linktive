@@ -25,6 +25,12 @@ class ConnectionStore(context: Context) {
     private val mutableLastSync = MutableStateFlow(preferences.getLong("last_sync", 0))
     val lastSync = mutableLastSync.asStateFlow()
 
+    fun reset() {
+        check(preferences.edit().clear().commit())
+        mutableLastSync.value = 0
+        mutableConnection.value = null
+    }
+
     fun recordSync() {
         val time = System.currentTimeMillis()
         preferences.edit().putLong("last_sync", time).apply()

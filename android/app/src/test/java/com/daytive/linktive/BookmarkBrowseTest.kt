@@ -4,6 +4,14 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class BookmarkBrowseTest {
+    @Test fun detailUsesTheCollectionIdWhenAnOlderServerOmitsTheName() {
+        val folder = BookmarkCollection("folder", "Reference", null, "personal")
+        val bookmark = bookmark("sample").copy(collectionId = folder.id)
+        assertEquals("Reference", bookmark.collectionLabel(listOf(folder)))
+        assertEquals("컬렉션 이름을 불러올 수 없습니다.", bookmark.collectionLabel(emptyList()))
+        assertEquals("미분류", bookmark.copy(collectionId = null).collectionLabel(listOf(folder)))
+    }
+
     @Test fun parentCollectionIncludesNestedBookmarksAndCombinesWithTagAndFavorite() {
         val root = BookmarkCollection("root", "Reference", null, "personal")
         val child = BookmarkCollection("child", "Development", root.id, root.spaceId)

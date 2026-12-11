@@ -68,17 +68,18 @@ internal data class BrowseFilters(
     val tag: String? = null,
     val savedFilterId: String? = null,
     val favorites: Boolean = false,
+    val brokenLinks: Boolean = false,
 ) {
     companion object {
         val Saver = listSaver<BrowseFilters, String>(
             save = {
                 listOf(it.spaceId.orEmpty(), it.collectionId.orEmpty(), it.tag.orEmpty(),
-                    it.savedFilterId.orEmpty(), it.favorites.toString())
+                    it.savedFilterId.orEmpty(), it.favorites.toString(), it.brokenLinks.toString())
             },
             restore = { values ->
                 val (space, collection, tag, filter, favorites) = values
                 BrowseFilters(space.ifEmpty { null }, collection.ifEmpty { null }, tag.ifEmpty { null },
-                    filter.ifEmpty { null }, favorites.toBoolean())
+                    filter.ifEmpty { null }, favorites.toBoolean(), values.getOrNull(5).toBoolean())
             },
         )
     }
@@ -109,6 +110,7 @@ internal fun filterBookmarks(
             (filters.collectionId != UNCOLLECTED || item.collectionId == null) &&
             (filters.tag == null || item.tagNames.any { it.equals(filters.tag, ignoreCase = true) }) &&
             (!filters.favorites || item.favorite) &&
+            (!filters.brokenLinks || item.linkStatus == "broken" || item.linkStatus == "blocked") &&
             terms.all { term ->
                 listOf(item.title, item.url, item.tags, item.collectionName, item.description, item.note)
                     .any { it.contains(term, ignoreCase = true) }
@@ -138,19 +140,13 @@ internal fun BrowsePage(
     query: String,
     state: LazyListState,
     isSearch: Boolean,
+    scopeLabel: String?,
     serverUnavailable: Boolean,
     lastSync: Long,
     onOpen: (Bookmark) -> Unit,
     onDetails: (Bookmark) -> Unit,
 ) {
     val spaceIds = remember(spaces, browseSpace) { browseSpace?.let(::listOf) ?: spaces.map(Space::id) }
-    val allCollections = remember(collections, bookmarks) {
-        val inferred = bookmarks.mapNotNull {
-            if (it.collectionId == null || it.collectionName.isBlank()) null
-            else BookmarkCollection(it.collectionId, it.collectionName, null, it.spaceId)
-        }
-        (collections + inferred).distinctBy { it.spaceId to it.id }
-    }
     val tagChoices = remember(bookmarks, browseSpace) {
         bookmarks.asSequence().filter { browseSpace == null || it.spaceId == browseSpace }
             .flatMap { it.tagNames.asSequence() }
@@ -181,8 +177,8 @@ internal fun BrowsePage(
         }
     }
     val source = search.bookmarks ?: if (savedFilter == null) bookmarks else emptyList()
-    val visible = remember(source, filters, browseSpace, query, search.bookmarks, allCollections, preferences.order, isSearch) {
-        val matching = filterBookmarks(source, filters, browseSpace, allCollections, query.takeIf { search.bookmarks == null }.orEmpty())
+    val visible = remember(source, filters, browseSpace, query, search.bookmarks, collections, preferences.order, isSearch) {
+        val matching = filterBookmarks(source, filters, browseSpace, collections, query.takeIf { search.bookmarks == null }.orEmpty())
         if (isSearch && query.isNotBlank()) matching else preferences.order.sort(matching)
     }
     BookmarkList(
@@ -199,8 +195,19 @@ internal fun BrowsePage(
         onOpen = onOpen,
         onDetails = onDetails,
         controls = {
-            BrowseControls(filters, onFilters, spaces, allCollections, tagChoices, savedFilters,
-                order = preferences.order.takeUnless { isSearch }, onOrder = onOrder)
+            if (isSearch) BrowseControls(filters, onFilters, spaces, collections, tagChoices, savedFilters)
+            else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    scopeLabel?.let { Text(it, style = MaterialTheme.typography.titleMedium) }
+                    if (!search.unavailable || savedFilter == null) {
+                        Text("${visible.size}개", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                ChoiceMenu(preferences.order.label, BookmarkOrder.entries.map { it.name to it.label },
+                    title = "정렬", selectedId = preferences.order.name, compact = true) { value ->
+                    BookmarkOrder.entries.firstOrNull { it.name == value }?.let(onOrder)
+                }
+            }
         },
     )
 }
@@ -253,8 +260,6 @@ internal fun BrowseControls(
     collections: List<BookmarkCollection>,
     tags: List<String>,
     savedFilters: List<SavedFilter>,
-    order: BookmarkOrder?,
-    onOrder: (BookmarkOrder) -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
     val space = spaces.firstOrNull { it.id == filters.spaceId }
@@ -289,11 +294,6 @@ internal fun BrowseControls(
                 Spacer(Modifier.size(8.dp))
                 Text(if (active) "필터 (${selected.size})" else "필터")
             }
-            if (order != null) {
-                ChoiceMenu(order.label, BookmarkOrder.entries.map { it.name to it.label }, compact = true) { value ->
-                    BookmarkOrder.entries.firstOrNull { it.name == value }?.let(onOrder)
-                }
-            }
         }
         if (selected.isNotEmpty()) {
             Text(
@@ -314,15 +314,15 @@ internal fun BrowseControls(
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("소속", style = MaterialTheme.typography.labelLarge)
-                ChoiceMenu(space?.name ?: "전체 소속", spaces.map { it.id to it.name }, "전체 소속") {
+                ChoiceMenu(space?.name ?: "전체 소속", spaces.map { it.id to it.name }, "전체 소속", title = "소속 선택", selectedId = space?.id) {
                     if (it != filters.spaceId) onFilters(BrowseFilters(spaceId = it, favorites = filters.favorites))
                 }
                 Text("컬렉션", style = MaterialTheme.typography.labelLarge)
-                ChoiceMenu(collectionName ?: "전체 컬렉션", listOf(UNCOLLECTED to "미분류") + choices, "전체 컬렉션") {
+                ChoiceMenu(collectionName ?: "전체 컬렉션", listOf(UNCOLLECTED to "미분류") + choices, "전체 컬렉션", title = "컬렉션 선택", selectedId = filters.collectionId) {
                     onFilters(filters.copy(collectionId = it))
                 }
                 Text("태그", style = MaterialTheme.typography.labelLarge)
-                ChoiceMenu(filters.tag?.let { "#$it" } ?: "전체 태그", tags.map { it to "#$it" }, "전체 태그") {
+                ChoiceMenu(filters.tag?.let { "#$it" } ?: "전체 태그", tags.map { it to "#$it" }, "전체 태그", title = "태그 선택", selectedId = filters.tag) {
                     onFilters(filters.copy(tag = it))
                 }
                 Text("저장 필터", style = MaterialTheme.typography.labelLarge)
@@ -332,7 +332,7 @@ internal fun BrowseControls(
                     } else filter.name
                     filter.id to name
                 }
-                ChoiceMenu(savedFilter?.name ?: "사용 안 함", filterChoices, "사용 안 함") { id ->
+                ChoiceMenu(savedFilter?.name ?: "사용 안 함", filterChoices, "사용 안 함", title = "저장 필터 선택", selectedId = filters.savedFilterId) { id ->
                     val next = savedFilters.firstOrNull { it.id == id }
                     val collectionId = filters.collectionId
                     val collectionInScope = next == null || collectionId == UNCOLLECTED ||
@@ -387,16 +387,16 @@ internal fun BookmarkList(
         contentPadding = PaddingValues(start = ScreenGutter, end = ScreenGutter, top = 10.dp, bottom = if (isSearch) 20.dp else 88.dp),
     ) {
         if (isSearch) item(key = "controls") { controls() }
-        item(key = "heading") {
+        if (isSearch) item(key = "heading") {
             Row(
-                Modifier.fillMaxWidth().padding(bottom = if (isSearch) 10.dp else 8.dp),
+                Modifier.fillMaxWidth().padding(bottom = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(
-                    if (isSearch) "검색 결과" else "저장한 링크",
+                    "검색 결과",
                     Modifier.weight(1f),
-                    style = if (isSearch) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineMedium,
+                    style = MaterialTheme.typography.titleLarge,
                 )
                 if (!requiresServer) {
                     Text(if (offline) "기기 검색 · ${bookmarks.size}개" else "${bookmarks.size}개",
@@ -414,7 +414,7 @@ internal fun BookmarkList(
                 requiresServer -> EmptyMessage(Icons.Filled.Info, "저장 필터를 불러올 수 없습니다",
                     "서버 연결을 확인하거나 다른 필터를 선택해 주세요.")
                 isSearch || hasCriteria -> EmptyMessage(Icons.Filled.Search, "조건에 맞는 북마크가 없습니다",
-                    "검색어나 필터를 바꿔 보세요.")
+                    if (isSearch) "검색어나 필터를 바꿔 보세요." else "상단 앱 이름을 눌러 다른 목록을 선택해 보세요.")
                 else -> EmptyMessage(Icons.AutoMirrored.Filled.List, "저장된 링크가 없습니다",
                     "링크를 추가하거나 다른 앱에서 linktive로 공유해 보세요.")
             }
